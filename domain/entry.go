@@ -3,8 +3,9 @@ package domain
 import "time"
 
 type Entry struct {
-	ID        string    `json:"id"`
+	ID        int64     `json:"id"`
 	UserID    int       `json:"user_id"`
-	Content   string    `json:"content"`
+	Moments   []string  `json:"moments"`
+	Note      string    `json:"note"`
 	CreatedAt time.Time `json:"created_at"`
 }

@@ -7,8 +7,10 @@ import (
 	"golang.org/x/crypto/bcrypt"
 	"lewisdukelow.com/cbf-journal/dao"
 	"lewisdukelow.com/cbf-journal/domain"
+	"lewisdukelow.com/cbf-journal/utils"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -25,7 +27,13 @@ func LoginUserHandler(w http.ResponseWriter, r *http.Request) error {
 	req := LoginUserReq{}
 	err := json.NewDecoder(r.Body).Decode(&req)
 	if err != nil {
-		return fmt.Errorf("failed to decode request body: %w", err)
+		return utils.WrapHTTPError(http.StatusBadRequest, "failed to decode request body", err)
+	}
+
+	req.Username = strings.TrimSpace(req.Username)
+	req.Password = strings.TrimSpace(req.Password)
+	if req.Username == "" || req.Password == "" {
+		return utils.NewHTTPError(http.StatusBadRequest, "username and password are required")
 	}
 
 	existingUser, err := dao.ReadUserByUsername(r.Context(), req.Username)
@@ -33,26 +41,50 @@ func LoginUserHandler(w http.ResponseWriter, r *http.Request) error {
 		return fmt.Errorf("failed to read existing user: %w", err)
 	}
 
+	if existingUser == nil {
+		return utils.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+	}
+
+	if err = bcrypt.CompareHashAndPassword([]byte(existingUser.Password), []byte(req.Password)); err != nil {
+		return utils.NewHTTPError(http.StatusUnauthorized, "invalid username or password")
+	}
+
+	token, err := getJWT(existingUser.ID)
+	if err != nil {
+		return fmt.Errorf("failed to generate JWT: %w", err)
+	}
+
+	rsp, err := json.Marshal(LoginUserResp{
+		Token: token,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal response: %w", err)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(rsp)
+	return nil
+}
+
+func RegisterUserHandler(w http.ResponseWriter, r *http.Request) error {
+	req := LoginUserReq{}
+	err := json.NewDecoder(r.Body).Decode(&req)
+	if err != nil {
+		return utils.WrapHTTPError(http.StatusBadRequest, "failed to decode request body", err)
+	}
+
+	req.Username = strings.TrimSpace(req.Username)
+	req.Password = strings.TrimSpace(req.Password)
+	if req.Username == "" || req.Password == "" {
+		return utils.NewHTTPError(http.StatusBadRequest, "username and password are required")
+	}
+
+	existingUser, err := dao.ReadUserByUsername(r.Context(), req.Username)
+	if err != nil {
+		return fmt.Errorf("failed to read existing user: %w", err)
+	}
 	if existingUser != nil {
-		if err = bcrypt.CompareHashAndPassword([]byte(existingUser.Password), []byte(req.Password)); err != nil {
-			return fmt.Errorf("incorrect password: %w", err)
-		}
-
-		token, err := getJWT(existingUser.ID)
-		if err != nil {
-			return fmt.Errorf("failed to generate JWT: %w", err)
-		}
-
-		rsp, err := json.Marshal(LoginUserResp{
-			Token: token,
-		})
-		if err != nil {
-			return fmt.Errorf("failed to marshal response: %w", err)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.Write(rsp)
-		return nil
+		return utils.NewHTTPError(http.StatusConflict, "user already exists")
 	}
 
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
@@ -87,6 +119,41 @@ func LoginUserHandler(w http.ResponseWriter, r *http.Request) error {
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(rsp)
+	return nil
+}
+
+type MeResp struct {
+	ID        int64     `json:"id"`
+	Username  string    `json:"username"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func MeHandler(w http.ResponseWriter, r *http.Request) error {
+	userID := utils.GetUserID(r.Context())
+	user, err := dao.ReadUserByID(r.Context(), int64(userID))
+	if err != nil {
+		return fmt.Errorf("failed to read user: %w", err)
+	}
+	if user == nil {
+		return utils.NewHTTPError(http.StatusNotFound, "user not found")
+	}
+
+	rsp, err := json.Marshal(MeResp{
+		ID:        user.ID,
+		Username:  user.Username,
+		CreatedAt: user.CreatedAt,
+	})
+	if err != nil {
+		return fmt.Errorf("failed to marshal response: %w", err)
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(rsp)
+	return nil
+}
+
+func LogoutHandler(w http.ResponseWriter, r *http.Request) error {
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
